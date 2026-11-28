@@ -1,0 +1,19 @@
+# Dependencias y compilaciones
+node_modules/
+dist/
+release/
+whatsapp-bridge/node_modules/
+
+# Sesiones privadas de WhatsApp y datos locales
+whatsapp-bridge/auth_info/
+whatsapp-bridge/store.json
+
+# Variables de entorno locales (contienen llaves de proyecto)
+.env
+.env.local
+.env.*.local
+
+# Logs y sistema
+*.log
+.DS_Store
+Thumbs.db

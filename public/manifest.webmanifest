@@ -1,0 +1,19 @@
+{
+  "name": "MechFlow CRM - Cotizador CNC & WhatsApp",
+  "short_name": "MechFlow CRM",
+  "description": "CRM industrial y cotizador inteligente de maquinado CNC con IA de planos, PDF y WhatsApp.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#4f46e5",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
+
