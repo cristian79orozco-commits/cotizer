@@ -935,12 +935,13 @@ const WhatsAppService = {
   async fetchSupabaseMessages(workshop) {
     if (!workshop.supabaseUrl || !workshop.supabaseAnonKey) return [];
     const base = workshop.supabaseUrl.replace(/\/+$/, '');
+    const key = String(workshop.supabaseAnonKey).trim();
     const res = await fetch(
       `${base}/rest/v1/whatsapp_messages?select=*&order=created_at.asc&limit=100`,
       {
         headers: {
-          apikey: workshop.supabaseAnonKey,
-          Authorization: `Bearer ${workshop.supabaseAnonKey}`,
+          apikey: key,
+          ...(key.startsWith('eyJ') ? { Authorization: `Bearer ${key}` } : {}),
         },
       }
     );

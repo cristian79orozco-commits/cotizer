@@ -65,6 +65,10 @@ CREATE TABLE IF NOT EXISTS whatsapp_messages (
 CREATE INDEX IF NOT EXISTS idx_whatsapp_messages_phone ON whatsapp_messages (phone);
 CREATE INDEX IF NOT EXISTS idx_quotes_client_id ON quotes (client_id);
 
+-- Permisos de rol REST para Publishable Key (anon) y usuarios autenticados
+GRANT USAGE ON SCHEMA public TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE workshop_settings, clients, quotes, whatsapp_messages TO anon, authenticated;
+
 -- Habilitar acceso REST básico (ajusta con Supabase Auth si habilitas multi-tenant por usuario)
 ALTER TABLE workshop_settings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE clients ENABLE ROW LEVEL SECURITY;

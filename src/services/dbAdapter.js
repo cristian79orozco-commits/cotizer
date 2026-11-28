@@ -3,10 +3,11 @@
 export const STORAGE_KEY = 'mechflow_cnc_crm_state_v1';
 
 function getSupabaseHeaders(anonKey) {
+  const key = String(anonKey || '').trim();
   return {
     'Content-Type': 'application/json',
-    apikey: anonKey,
-    Authorization: `Bearer ${anonKey}`,
+    apikey: key,
+    ...(key.startsWith('eyJ') ? { Authorization: `Bearer ${key}` } : {}),
   };
 }
 
