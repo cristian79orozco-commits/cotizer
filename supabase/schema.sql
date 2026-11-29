@@ -250,21 +250,26 @@ WHERE email = 'coprog@gmail.com' OR owner_id IN (
 );
 
 -- =============================================================
--- AYUDA / SOLUCIÓN AL ERROR "EMAIL NOT CONFIRMED" EN SUPABASE
+-- AUTO-CONFIRMACIÓN AUTOMÁTICA DE TODOS LOS FUTUROS REGISTROS
 -- =============================================================
--- Si creaste tu usuario y al iniciar sesión te dice "Email not confirmed":
--- 
--- 1. Método Recomendado (Sin código):
---    En Supabase Dashboard:
---    - Ve a Authentication -> Providers -> Email
---    - Desmarca la casilla "Confirm email"
---    - Haz clic en Save.
---    (De esta forma, cualquier taller puede registrarse e ingresar de inmediato).
---
--- 2. Confirmar manualmente un usuario ya registrado mediante SQL:
---    Ejecuta la siguiente línea cambiando el correo si es necesario:
---
---    UPDATE auth.users
---    SET email_confirmed_at = NOW(), confirmed_at = NOW()
---    WHERE email = 'coprog@gmail.com';
--- =============================================================
+-- Con este trigger, NUNCA más tendrás que confirmar un correo a mano:
+-- Todo usuario nuevo que se registre queda confirmado al instante en Supabase Auth.
+CREATE OR REPLACE FUNCTION public.auto_confirm_new_users()
+RETURNS TRIGGER AS $$
+BEGIN
+  NEW.email_confirmed_at := COALESCE(NEW.email_confirmed_at, NOW());
+  NEW.confirmed_at := COALESCE(NEW.confirmed_at, NOW());
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER;
+
+DROP TRIGGER IF EXISTS tr_auto_confirm_users ON auth.users;
+CREATE TRIGGER tr_auto_confirm_users
+  BEFORE INSERT ON auth.users
+  FOR EACH ROW
+  EXECUTE FUNCTION public.auto_confirm_new_users();
+
+-- Confirmar también a todos los que ya estén registrados hasta este momento:
+UPDATE auth.users
+SET email_confirmed_at = NOW(), confirmed_at = NOW()
+WHERE email_confirmed_at IS NULL;
