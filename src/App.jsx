@@ -51,6 +51,8 @@ import {
   AlertTriangle,
   Zap,
   Paperclip,
+  LogOut,
+  Cloud,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -75,6 +77,8 @@ import {
   computeCentralizedIntelligence,
 } from './engine/machiningEngine';
 import { DbAdapter } from './services/dbAdapter';
+import { AuthService } from './services/authService';
+import AuthScreen from './components/AuthScreen';
 
 // ============================================================================
 // CAPA 4: SERVICIOS, CATÁLOGOS ESTÁNDAR COLOMBIA, GEMINI API Y DB ADAPTER
@@ -1237,7 +1241,13 @@ function CustomPieTooltip({ active, payload }) {
 // ============================================================================
 
 export default function App() {
-  const initialSaved = useMemo(() => DbAdapter.load(), []);
+  const [authSession, setAuthSession] = useState(() => AuthService.loadSession());
+  const [offlineDemoMode, setOfflineDemoMode] = useState(false);
+  const [cloudSyncState, setCloudSyncState] = useState('idle'); // 'idle' | 'syncing' | 'synced' | 'error'
+  const cloudReadyRef = useRef(false);
+
+  const storageScopeId = authSession?.user?.id || (offlineDemoMode ? 'demo' : '');
+  const initialSaved = useMemo(() => DbAdapter.load(storageScopeId), [storageScopeId]);
 
   // Merge seguro + migración automática de modelos Gemini retirados
   const [workshop, setWorkshop] = useState(() => {
@@ -1252,18 +1262,20 @@ export default function App() {
   });
   const [availableGeminiModels, setAvailableGeminiModels] = useState(DEFAULT_GEMINI_MODELS);
   const [loadingGeminiModels, setLoadingGeminiModels] = useState(false);
-  const [clients, setClients] = useState(() => initialSaved?.clients || INITIAL_CLIENTS);
-  const [quotes, setQuotes] = useState(() => initialSaved?.quotes || INITIAL_QUOTES);
-  const [whatsappChats, setWhatsappChats] = useState(
-    () =>
-      Array.isArray(initialSaved?.whatsappChats) && initialSaved.whatsappChats.length > 0
-        ? initialSaved.whatsappChats
-        : INITIAL_WHATSAPP_CHATS
+  const [clients, setClients] = useState(() =>
+    initialSaved?.clients ? initialSaved.clients : authSession ? [] : INITIAL_CLIENTS
   );
+  const [quotes, setQuotes] = useState(() =>
+    initialSaved?.quotes ? initialSaved.quotes : authSession ? [] : INITIAL_QUOTES
+  );
+  const [whatsappChats, setWhatsappChats] = useState(() => {
+    if (Array.isArray(initialSaved?.whatsappChats)) return initialSaved.whatsappChats;
+    return authSession ? [] : INITIAL_WHATSAPP_CHATS;
+  });
   const [activeChatId, setActiveChatId] = useState(
     () =>
       (Array.isArray(initialSaved?.whatsappChats) && initialSaved.whatsappChats[0]?.id) ||
-      INITIAL_WHATSAPP_CHATS[0].id
+      (authSession ? '' : INITIAL_WHATSAPP_CHATS[0].id)
   );
   const [chatSearch, setChatSearch] = useState('');
   const [chatFilter, setChatFilter] = useState('all'); // 'all' | 'unread' | 'blueprints'
@@ -1392,10 +1404,80 @@ export default function App() {
   const chatAttachmentInputRef = useRef(null);
   const chatMessagesEndRef = useRef(null);
 
-  // Persistencia optimista automática
+  // Persistencia optimista local (aislada por usuario/taller)
   useEffect(() => {
-    DbAdapter.save({ workshop, clients, quotes, whatsappChats });
-  }, [workshop, clients, quotes, whatsappChats]);
+    if (!authSession && !offlineDemoMode) return;
+    DbAdapter.save({ workshop, clients, quotes, whatsappChats }, storageScopeId);
+  }, [workshop, clients, quotes, whatsappChats, storageScopeId, authSession, offlineDemoMode]);
+
+  // Carga inicial desde Supabase cuando el administrador inicia sesión
+  useEffect(() => {
+    if (!authSession?.user?.id) {
+      cloudReadyRef.current = false;
+      return undefined;
+    }
+    let cancelled = false;
+    (async () => {
+      setCloudSyncState('syncing');
+      try {
+        let activeSession = authSession;
+        if (activeSession.expires_at && Date.now() > activeSession.expires_at - 60000) {
+          const refreshed = await AuthService.refreshSession(
+            workshop.supabaseUrl,
+            workshop.supabaseAnonKey,
+            activeSession.refresh_token
+          );
+          if (refreshed && !cancelled) {
+            activeSession = refreshed;
+            setAuthSession(refreshed);
+          }
+        }
+        const pulled = await DbAdapter.pullFromSupabase(workshop, activeSession);
+        if (cancelled) return;
+        if (pulled.workshopPatch) {
+          setWorkshop((prev) => ({
+            ...prev,
+            ...pulled.workshopPatch,
+            cloudConnected: true,
+          }));
+        } else if (activeSession.user.workshopName) {
+          setWorkshop((prev) => ({
+            ...prev,
+            name: activeSession.user.workshopName,
+            email: prev.email || activeSession.user.email || '',
+            cloudConnected: true,
+          }));
+        }
+        setClients(pulled.clients);
+        setQuotes(pulled.quotes);
+        cloudReadyRef.current = true;
+        setCloudSyncState('synced');
+      } catch {
+        if (!cancelled) {
+          cloudReadyRef.current = true;
+          setCloudSyncState('error');
+        }
+      }
+    })();
+  return () => {
+      cancelled = true;
+    };
+  }, [authSession?.user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Auto-sincronización en segundo plano hacia Supabase ante cualquier cambio en el CRM
+  useEffect(() => {
+    if (!authSession?.user?.id || !cloudReadyRef.current) return undefined;
+    const timer = setTimeout(async () => {
+      setCloudSyncState('syncing');
+      try {
+        await DbAdapter.syncToSupabase(workshop, { clients, quotes }, authSession);
+        setCloudSyncState('synced');
+      } catch {
+        setCloudSyncState('error');
+      }
+    }, 1500);
+  return () => clearTimeout(timer);
+  }, [workshop, clients, quotes, authSession]);
 
   // Lista derivada para compatibilidad con Dashboard e Inteligencia Centralizada
   const whatsappInbox = useMemo(
@@ -1555,7 +1637,7 @@ export default function App() {
     };
     runPoll();
     const timer = setInterval(runPoll, Math.max(4, Number(workshop.waPollSeconds) || 8) * 1000);
-    return () => clearInterval(timer);
+  return () => clearInterval(timer);
   }, [
     workshop.whatsappMode,
     workshop.waEvolutionUrl,
@@ -1581,7 +1663,7 @@ export default function App() {
     if (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) {
       setIsAppInstalled(true);
     }
-    return () => {
+  return () => {
       window.removeEventListener('beforeinstallprompt', handleBeforeInstall);
       window.removeEventListener('appinstalled', handleInstalled);
     };
@@ -1599,12 +1681,17 @@ export default function App() {
     [clients, quotes, workshop, quoteDraft, quoteCalc]
   );
 
-  // Métricas reactivas del Dashboard
+  // Métricas reactivas del Dashboard (100% reales desde clientes y cotizaciones)
   const dashboardMetrics = useMemo(() => {
-    const wonValue = clients
+    const wonLeadsValue = clients
       .filter((c) => c.stage === 'ganado')
       .reduce((sum, c) => sum + (Number(c.estimatedValue) || 0), 0);
-    const totalRevenue = 158900000 + wonValue;
+    const approvedQuotesValue = quotes
+      .filter((q) => q.status === 'Aprobada' || q.status === 'En Producción')
+      .reduce((sum, q) => sum + (Number(q.totalAmount) || 0), 0);
+    const totalQuotedValue = quotes.reduce((sum, q) => sum + (Number(q.totalAmount) || 0), 0);
+    const totalRevenue = approvedQuotesValue > 0 ? approvedQuotesValue : wonLeadsValue || totalQuotedValue;
+
     const totalLeads = clients.length;
     const wonCount = clients.filter((c) => c.stage === 'ganado' || c.status === 'Activo').length;
     const conversionRate = totalLeads > 0 ? ((wonCount / totalLeads) * 100).toFixed(1) : '0.0';
@@ -1612,11 +1699,26 @@ export default function App() {
       clients.filter((c) => c.stage !== 'ganado' && c.stage !== 'perdido').length +
       whatsappInbox.filter((w) => w.unread).length;
 
-    const monthlySeries = BASE_MONTHLY_REVENUE.map((item, idx) =>
-      idx === BASE_MONTHLY_REVENUE.length - 1
-        ? { ...item, ingresos: item.ingresos + Math.round(wonValue * 0.35) }
-        : item
-    );
+    const monthLabels = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
+    const now = new Date();
+    const monthlyMap = new Map();
+    for (let i = 5; i >= 0; i -= 1) {
+      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      monthlyMap.set(key, { month: monthLabels[d.getMonth()], ingresos: 0, cotizado: 0 });
+    }
+    quotes.forEach((q) => {
+      const key = String(q.date || '').slice(0, 7);
+      const bucket = monthlyMap.get(key);
+      if (bucket) {
+        const amt = Number(q.totalAmount) || 0;
+        bucket.cotizado += amt;
+        if (q.status === 'Aprobada' || q.status === 'En Producción' || q.status === 'Cotizada PDF') {
+          bucket.ingresos += amt;
+        }
+      }
+    });
+    const monthlySeries = Array.from(monthlyMap.values());
 
     const sourceMap = {};
     clients.forEach((c) => {
@@ -1633,7 +1735,7 @@ export default function App() {
       monthlySeries,
       sourceSeries,
     };
-  }, [clients, whatsappInbox]);
+  }, [clients, quotes, whatsappInbox]);
 
   const filteredClients = useMemo(() => {
     const q = clientSearch.trim().toLowerCase();
@@ -1641,7 +1743,7 @@ export default function App() {
       const matchesStatus = clientStatusFilter === 'Todos' || c.status === clientStatusFilter;
       if (!matchesStatus) return false;
       if (!q) return true;
-      return (
+  return (
         c.name.toLowerCase().includes(q) ||
         c.company.toLowerCase().includes(q) ||
         (c.city || '').toLowerCase().includes(q) ||
@@ -2237,7 +2339,53 @@ export default function App() {
 
   const handleDeleteClient = (clientId) => {
     setClients((prev) => prev.filter((c) => c.id !== clientId));
+    if (authSession) {
+      DbAdapter.deleteClientRemote(workshop, clientId, authSession).catch(() => {});
+    }
     notify('Cliente eliminado del CRM.', 'info');
+  };
+
+  const handleUpdateQuoteStatus = (quoteId, nextStatus) => {
+    setQuotes((prev) => prev.map((q) => (q.id === quoteId ? { ...q, status: nextStatus } : q)));
+    notify(`Estado de cotización actualizado a "${nextStatus}".`);
+  };
+
+  const handleDeleteQuote = (quoteId) => {
+    setQuotes((prev) => prev.filter((q) => q.id !== quoteId));
+    if (authSession) {
+      DbAdapter.deleteQuoteRemote(workshop, quoteId, authSession).catch(() => {});
+    }
+    notify('Cotización eliminada.', 'info');
+  };
+
+  const handleAuthenticated = (session, creds) => {
+    cloudReadyRef.current = false;
+    setWorkshop((prev) => ({
+      ...prev,
+      supabaseUrl: creds.supabaseUrl || prev.supabaseUrl,
+      supabaseAnonKey: creds.supabaseAnonKey || prev.supabaseAnonKey,
+      name: creds.workshopName || session.user?.workshopName || prev.name,
+      email: session.user?.email || prev.email,
+      cloudConnected: true,
+    }));
+    setOfflineDemoMode(false);
+    setAuthSession(session);
+  };
+
+  const handleLogout = async () => {
+    await AuthService.signOut(workshop.supabaseUrl, workshop.supabaseAnonKey, authSession?.access_token);
+    cloudReadyRef.current = false;
+    setAuthSession(null);
+    setOfflineDemoMode(false);
+    setCloudSyncState('idle');
+  };
+
+  const handleLoadDemoDataset = () => {
+    setClients(INITIAL_CLIENTS);
+    setQuotes(INITIAL_QUOTES);
+    setWhatsappChats(INITIAL_WHATSAPP_CHATS);
+    setActiveChatId(INITIAL_WHATSAPP_CHATS[0].id);
+    notify('Datos de ejemplo Colombia cargados en tu taller.');
   };
 
   const handleLogoUpload = (e) => {
@@ -2453,7 +2601,7 @@ export default function App() {
       if (chatFilter === 'unread' && !(c.unreadCount > 0)) return false;
       if (chatFilter === 'blueprints' && !hasBlueprint) return false;
       if (!q) return true;
-      return (
+  return (
         c.contactName.toLowerCase().includes(q) ||
         c.company.toLowerCase().includes(q) ||
         c.phone.includes(q) ||
@@ -2532,6 +2680,17 @@ export default function App() {
     },
   };
 
+  if (!authSession && !offlineDemoMode) {
+    return (
+      <AuthScreen
+        defaultSupabaseUrl={workshop.supabaseUrl || SAAS_SUPABASE_URL}
+        defaultSupabaseKey={workshop.supabaseAnonKey || SAAS_SUPABASE_ANON}
+        onAuthenticated={handleAuthenticated}
+        onEnterOfflineDemo={() => setOfflineDemoMode(true)}
+      />
+    );
+  }
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col lg:flex-row">
       {mobileMenuOpen && (
@@ -2570,7 +2729,7 @@ export default function App() {
             {navItems.map((item) => {
               const Icon = item.icon;
               const isActive = activeTab === item.id;
-              return (
+  return (
                 <button
                   key={item.id}
                   onClick={() => navigateTo(item.id)}
@@ -2641,15 +2800,36 @@ export default function App() {
               Instalar en PC / Móvil
             </button>
           )}
-          <div className={`flex items-center gap-2.5 px-2 py-1 ${sidebarCollapsed ? 'lg:justify-center' : ''}`}>
-            <div className="h-8 w-8 rounded-full bg-indigo-100 text-indigo-700 font-semibold text-xs flex items-center justify-center shrink-0">
-              CO
+          <div className={`flex items-center justify-between gap-2 px-2 py-1 ${sidebarCollapsed ? 'lg:justify-center' : ''}`}>
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="h-8 w-8 rounded-full bg-indigo-100 text-indigo-700 font-semibold text-xs flex items-center justify-center shrink-0">
+                {(authSession?.user?.email || 'CO').slice(0, 2).toUpperCase()}
+              </div>
+              {!sidebarCollapsed && (
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-slate-800 truncate">
+                    {authSession?.user?.email || workshop.city}
+                  </p>
+                  <p className="text-[11px] text-slate-500 truncate">
+                    {authSession
+                      ? cloudSyncState === 'syncing'
+                        ? 'Sincronizando Supabase...'
+                        : cloudSyncState === 'error'
+                        ? 'Error de sincronización'
+                        : 'Supabase En Vivo ✓'
+                      : `Modo Local · NIT ${workshop.nit}`}
+                  </p>
+                </div>
+              )}
             </div>
             {!sidebarCollapsed && (
-              <div className="min-w-0">
-                <p className="text-xs font-semibold text-slate-800 truncate">{workshop.city}</p>
-                <p className="text-[11px] text-slate-500 truncate">NIT {workshop.nit}</p>
-              </div>
+              <button
+                onClick={handleLogout}
+                title={authSession ? 'Cerrar sesión' : 'Ir a pantalla de acceso'}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors shrink-0"
+              >
+                <LogOut className="h-4 w-4" />
+              </button>
             )}
           </div>
         </div>
@@ -2677,6 +2857,24 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            {authSession && (
+              <span
+                className={`hidden xl:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-medium ${
+                  cloudSyncState === 'syncing'
+                    ? 'bg-indigo-50 border-indigo-200 text-indigo-700'
+                    : cloudSyncState === 'error'
+                    ? 'bg-rose-50 border-rose-200 text-rose-700'
+                    : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                }`}
+              >
+                <Cloud className="h-3.5 w-3.5" />
+                {cloudSyncState === 'syncing'
+                  ? 'Guardando...'
+                  : cloudSyncState === 'error'
+                  ? 'Sin sync Supabase'
+                  : 'Nube Sincronizada'}
+              </span>
+            )}
             <button
               onClick={() => setShowGeminiQuickModal(true)}
               className={`hidden md:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-medium transition-all ${
@@ -3057,44 +3255,80 @@ export default function App() {
                     </button>
                   </div>
                   <div className="space-y-2.5">
-                    {quotes.slice(0, 5).map((q) => (
-                      <div
-                        key={q.id}
-                        className="p-3 rounded-xl border border-slate-200/80 hover:border-indigo-200 flex items-center justify-between gap-3"
-                      >
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span className="text-xs font-mono font-semibold text-indigo-600">{q.folio}</span>
-                            <span className="text-xs font-semibold text-slate-900 truncate">{q.partName}</span>
-                          </div>
-                          <p className="text-[11px] text-slate-500 mt-0.5 truncate">
-                            {q.company} · {q.materialName} · {q.quantity} pzas · {q.totalMachiningHours}h
-                          </p>
-                          <div className="mt-1.5 flex items-center gap-1.5">
-                            <button
-                              onClick={() => handleLoadSavedQuote(q, false)}
-                              className="px-2 py-0.5 rounded bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-[10px] font-semibold"
-                            >
-                              Abrir / Editar
-                            </button>
-                            <button
-                              onClick={() => handleLoadSavedQuote(q, true)}
-                              className="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-medium"
-                            >
-                              Duplicar
-                            </button>
-                          </div>
-                        </div>
-                        <div className="text-right shrink-0">
-                          <p className="text-xs font-bold text-slate-900">
-                            {formatCurrency(q.totalAmount, workshop.currency)}
-                          </p>
-                          <span className="inline-block mt-0.5 px-2 py-0.5 rounded-full text-[10px] font-medium bg-indigo-50 text-indigo-700">
-                            {q.status}
-                          </span>
+                    {quotes.length === 0 ? (
+                      <div className="p-6 rounded-xl border border-dashed border-slate-200 text-center space-y-2.5">
+                        <p className="text-xs text-slate-500">
+                          Aún no tienes cotizaciones guardadas en este taller.
+                        </p>
+                        <div className="flex flex-wrap justify-center gap-2">
+                          <button
+                            onClick={() => navigateTo('quoter')}
+                            className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold"
+                          >
+                            Crear Primera Cotización
+                          </button>
+                          <button
+                            onClick={handleLoadDemoDataset}
+                            className="px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-medium"
+                          >
+                            Cargar Datos Ejemplo
+                          </button>
                         </div>
                       </div>
-                    ))}
+                    ) : (
+                      quotes.slice(0, 6).map((q) => (
+                        <div
+                          key={q.id}
+                          className="p-3 rounded-xl border border-slate-200/80 hover:border-indigo-200 flex items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="text-xs font-mono font-semibold text-indigo-600">{q.folio}</span>
+                              <span className="text-xs font-semibold text-slate-900 truncate">{q.partName}</span>
+                            </div>
+                            <p className="text-[11px] text-slate-500 mt-0.5 truncate">
+                              {q.company} · {q.materialName} · {q.quantity} pzas · {q.totalMachiningHours}h
+                            </p>
+                            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                              <button
+                                onClick={() => handleLoadSavedQuote(q, false)}
+                                className="px-2 py-0.5 rounded bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-[10px] font-semibold"
+                              >
+                                Abrir / Editar
+                              </button>
+                              <button
+                                onClick={() => handleLoadSavedQuote(q, true)}
+                                className="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-medium"
+                              >
+                                Duplicar
+                              </button>
+                              <button
+                                onClick={() => handleDeleteQuote(q.id)}
+                                className="px-2 py-0.5 rounded bg-rose-50 hover:bg-rose-100 text-rose-700 text-[10px] font-medium"
+                              >
+                                Eliminar
+                              </button>
+                            </div>
+                          </div>
+                          <div className="text-right shrink-0 space-y-1">
+                            <p className="text-xs font-bold text-slate-900">
+                              {formatCurrency(q.totalAmount, workshop.currency)}
+                            </p>
+                            <select
+                              value={q.status}
+                              onChange={(e) => handleUpdateQuoteStatus(q.id, e.target.value)}
+                              className="block ml-auto px-2 py-0.5 rounded-full text-[10px] font-medium bg-indigo-50 text-indigo-700 border border-indigo-200 cursor-pointer"
+                            >
+                              <option value="Cotizada PDF">Cotizada PDF</option>
+                              <option value="Enviada">Enviada</option>
+                              <option value="Aprobada">Aprobada</option>
+                              <option value="En Producción">En Producción</option>
+                              <option value="Rechazada">Rechazada</option>
+                            </select>
+                          </div>
+                        </div>
+                      ))
+                    )}
                   </div>
                 </div>
               </div>
@@ -3224,7 +3458,7 @@ export default function App() {
                       const isActive = activeWhatsAppChat?.id === chat.id;
                       const lastMsg = chat.messages[chat.messages.length - 1];
                       const blueprintCount = chat.messages.filter((m) => m.attachment).length;
-                      return (
+  return (
                         <button
                           key={chat.id}
                           onClick={() => handleSelectWhatsAppChat(chat.id)}
@@ -3367,7 +3601,7 @@ export default function App() {
                       <div className="flex-1 p-4 space-y-3 overflow-y-auto max-h-[380px] lg:max-h-[420px]">
                         {activeWhatsAppChat.messages.map((msg) => {
                           const isOut = msg.direction === 'out';
-                          return (
+  return (
                             <div
                               key={msg.id}
                               className={`flex flex-col ${isOut ? 'items-end' : 'items-start'}`}
@@ -4130,7 +4364,7 @@ export default function App() {
                           const selected = quoteDraft.methods.includes(m.id);
                           const rate = workshop[m.rateKey];
                           const override = (quoteDraft.processOverrides || {})[m.id] || {};
-                          return (
+  return (
                             <div
                               key={m.id}
                               className={`p-3 rounded-xl border transition-all ${
@@ -4789,7 +5023,7 @@ export default function App() {
                   );
                   const isDragOver = dragOverStage === stage.id;
 
-                  return (
+  return (
                     <div
                       key={stage.id}
                       onDragOver={(e) => {
