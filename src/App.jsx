@@ -79,6 +79,8 @@ import {
 import { DbAdapter } from './services/dbAdapter';
 import { AuthService } from './services/authService';
 import AuthScreen from './components/AuthScreen';
+import PendingApprovalScreen from './components/PendingApprovalScreen';
+import SaasAdminView from './components/SaasAdminView';
 
 // ============================================================================
 // CAPA 4: SERVICIOS, CATÁLOGOS ESTÁNDAR COLOMBIA, GEMINI API Y DB ADAPTER
@@ -1245,6 +1247,39 @@ export default function App() {
   const [offlineDemoMode, setOfflineDemoMode] = useState(false);
   const [cloudSyncState, setCloudSyncState] = useState('idle'); // 'idle' | 'syncing' | 'synced' | 'error'
   const cloudReadyRef = useRef(false);
+  const [subscriptionInfo, setSubscriptionInfo] = useState(null);
+
+  const isSuperadmin = AuthService.isSuperadmin(authSession?.user?.email);
+
+  useEffect(() => {
+    let active = true;
+    if (!authSession?.user?.id) {
+      setSubscriptionInfo(null);
+      return;
+    }
+    const checkSub = async () => {
+      try {
+        const sub = await AuthService.getWorkshopSubscription(
+          workshop.supabaseUrl || SAAS_SUPABASE_URL,
+          workshop.supabaseAnonKey || SAAS_SUPABASE_ANON,
+          authSession.access_token,
+          authSession.user.id,
+          authSession.user.email
+        );
+        if (active) {
+          setSubscriptionInfo(sub);
+        }
+      } catch {
+        if (active) {
+          setSubscriptionInfo({ status: isSuperadmin ? 'active' : 'pending_approval', isSuperadmin });
+        }
+      }
+    };
+    checkSub();
+    return () => {
+      active = false;
+    };
+  }, [authSession?.user?.id, authSession?.access_token, workshop.supabaseUrl, workshop.supabaseAnonKey, isSuperadmin]);
 
   const storageScopeId = authSession?.user?.id || (offlineDemoMode ? 'demo' : '');
   const initialSaved = useMemo(() => DbAdapter.load(storageScopeId), [storageScopeId]);
@@ -2651,6 +2686,16 @@ export default function App() {
     { id: 'clients', label: 'Clientes (Leads)', icon: Users, badge: String(clients.length) },
     { id: 'pipeline', label: 'Pipeline (Kanban)', icon: Kanban },
     { id: 'settings', label: 'Configuración', icon: Settings },
+    ...(isSuperadmin
+      ? [
+          {
+            id: 'saas_admin',
+            label: 'Licencias Talleres',
+            icon: ShieldCheck,
+            badge: 'SaaS',
+          },
+        ]
+      : []),
   ];
 
   const pageTitleMap = {
@@ -2678,6 +2723,10 @@ export default function App() {
       title: 'Configuración, Gemini API, WhatsApp & Tarifas COP',
       desc: 'Logo editable, NIT, API Key Gemini, puente WhatsApp en vivo y Supabase',
     },
+    saas_admin: {
+      title: 'Panel Superadmin · Licenciamiento y Talleres SaaS',
+      desc: 'Supervisión de suscripciones, altas comerciales y control de accesos B2B en Supabase',
+    },
   };
 
   if (!authSession && !offlineDemoMode) {
@@ -2687,6 +2736,29 @@ export default function App() {
         defaultSupabaseKey={workshop.supabaseAnonKey || SAAS_SUPABASE_ANON}
         onAuthenticated={handleAuthenticated}
         onEnterOfflineDemo={() => setOfflineDemoMode(true)}
+      />
+    );
+  }
+
+  // Verificación de Licenciamiento SaaS: Si el taller está pendiente o suspendido
+  if (
+    authSession &&
+    !offlineDemoMode &&
+    !isSuperadmin &&
+    subscriptionInfo &&
+    subscriptionInfo.status !== 'active'
+  ) {
+    return (
+      <PendingApprovalScreen
+        session={authSession}
+        supabaseUrl={workshop.supabaseUrl || SAAS_SUPABASE_URL}
+        supabaseKey={workshop.supabaseAnonKey || SAAS_SUPABASE_ANON}
+        onApproved={(updatedSub) => {
+          setSubscriptionInfo(updatedSub);
+        }}
+        onEnterOfflineDemo={() => setOfflineDemoMode(true)}
+        onSignOut={handleLogout}
+        supportPhone={workshop.phone || '573158291044'}
       />
     );
   }
@@ -5890,6 +5962,14 @@ export default function App() {
                 )}
               </div>
             </div>
+          )}
+
+          {activeTab === 'saas_admin' && isSuperadmin && (
+            <SaasAdminView
+              session={authSession}
+              supabaseUrl={workshop.supabaseUrl || SAAS_SUPABASE_URL}
+              supabaseKey={workshop.supabaseAnonKey || SAAS_SUPABASE_ANON}
+            />
           )}
         </main>
       </div>

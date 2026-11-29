@@ -20,8 +20,20 @@ CREATE TABLE IF NOT EXISTS workshop_settings (
   weekly_capacity_hours NUMERIC DEFAULT 160,
   rates_json JSONB DEFAULT '{}'::jsonb,
   config_json JSONB DEFAULT '{}'::jsonb,
+  subscription_status TEXT DEFAULT 'pending_approval',
+  subscription_plan TEXT DEFAULT 'standard',
+  subscription_until TIMESTAMPTZ,
+  contact_whatsapp TEXT DEFAULT '',
+  created_at TIMESTAMPTZ DEFAULT now(),
   updated_at TIMESTAMPTZ DEFAULT now()
 );
+
+-- Migración segura para tablas existentes
+ALTER TABLE workshop_settings ADD COLUMN IF NOT EXISTS subscription_status TEXT DEFAULT 'pending_approval';
+ALTER TABLE workshop_settings ADD COLUMN IF NOT EXISTS subscription_plan TEXT DEFAULT 'standard';
+ALTER TABLE workshop_settings ADD COLUMN IF NOT EXISTS subscription_until TIMESTAMPTZ;
+ALTER TABLE workshop_settings ADD COLUMN IF NOT EXISTS contact_whatsapp TEXT DEFAULT '';
+ALTER TABLE workshop_settings ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT now();
 
 CREATE TABLE IF NOT EXISTS clients (
   id TEXT PRIMARY KEY,
@@ -96,7 +108,7 @@ GRANT USAGE ON SCHEMA public TO anon, authenticated;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE workshop_settings, clients, quotes, whatsapp_messages TO authenticated;
 GRANT SELECT, INSERT ON TABLE whatsapp_messages TO anon;
 
--- Seguridad RLS estricta: cada administrador solo ve y edita los datos de su propio taller
+-- Seguridad RLS estricta con control de Licenciamiento SaaS:
 ALTER TABLE workshop_settings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE clients ENABLE ROW LEVEL SECURITY;
 ALTER TABLE quotes ENABLE ROW LEVEL SECURITY;
@@ -107,26 +119,152 @@ DROP POLICY IF EXISTS allow_all_clients ON clients;
 DROP POLICY IF EXISTS allow_all_quotes ON quotes;
 DROP POLICY IF EXISTS allow_all_whatsapp_messages ON whatsapp_messages;
 
+-- 1. Políticas para Workshop Settings:
+-- Los dueños pueden leer su propio taller
 DROP POLICY IF EXISTS owner_workshop_settings ON workshop_settings;
 CREATE POLICY owner_workshop_settings ON workshop_settings
-  FOR ALL TO authenticated
-  USING (auth.uid() = owner_id)
+  FOR SELECT TO authenticated
+  USING (auth.uid() = owner_id OR auth.jwt() ->> 'email' = 'coprog@gmail.com');
+
+-- Los dueños pueden registrar su taller inicial
+DROP POLICY IF EXISTS owner_workshop_settings_insert ON workshop_settings;
+CREATE POLICY owner_workshop_settings_insert ON workshop_settings
+  FOR INSERT TO authenticated
   WITH CHECK (auth.uid() = owner_id);
 
+-- Los dueños pueden actualizar datos de su taller, y el Superadmin puede actualizar cualquier taller
+DROP POLICY IF EXISTS owner_workshop_settings_update ON workshop_settings;
+CREATE POLICY owner_workshop_settings_update ON workshop_settings
+  FOR UPDATE TO authenticated
+  USING (auth.uid() = owner_id OR auth.jwt() ->> 'email' = 'coprog@gmail.com')
+  WITH CHECK (auth.uid() = owner_id OR auth.jwt() ->> 'email' = 'coprog@gmail.com');
+
+-- Trigger de protección: los clientes no pueden auto-aprobarse cambiándose subscription_status
+CREATE OR REPLACE FUNCTION prevent_unauthorized_status_change()
+RETURNS TRIGGER AS $$
+BEGIN
+  IF (auth.jwt() ->> 'email' <> 'coprog@gmail.com' OR auth.jwt() ->> 'email' IS NULL) THEN
+    -- Conservar los valores originales de suscripción si el que actualiza no es el Superadmin
+    NEW.subscription_status := OLD.subscription_status;
+    NEW.subscription_until := OLD.subscription_until;
+    NEW.subscription_plan := OLD.subscription_plan;
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER;
+
+DROP TRIGGER IF EXISTS tr_protect_workshop_subscription ON workshop_settings;
+CREATE TRIGGER tr_protect_workshop_subscription
+  BEFORE UPDATE ON workshop_settings
+  FOR EACH ROW
+  EXECUTE FUNCTION prevent_unauthorized_status_change();
+
+-- 2. Políticas para Clientes (Solo accesibles si la suscripción está 'active' o es Superadmin)
 DROP POLICY IF EXISTS owner_clients ON clients;
 CREATE POLICY owner_clients ON clients
   FOR ALL TO authenticated
-  USING (auth.uid() = owner_id)
-  WITH CHECK (auth.uid() = owner_id);
+  USING (
+    auth.uid() = owner_id 
+    AND (
+      auth.jwt() ->> 'email' = 'coprog@gmail.com'
+      OR EXISTS (
+        SELECT 1 FROM workshop_settings 
+        WHERE owner_id = auth.uid() 
+        AND subscription_status = 'active'
+      )
+    )
+  )
+  WITH CHECK (
+    auth.uid() = owner_id 
+    AND (
+      auth.jwt() ->> 'email' = 'coprog@gmail.com'
+      OR EXISTS (
+        SELECT 1 FROM workshop_settings 
+        WHERE owner_id = auth.uid() 
+        AND subscription_status = 'active'
+      )
+    )
+  );
 
+-- 3. Políticas para Cotizaciones (Solo accesibles si la suscripción está 'active' o es Superadmin)
 DROP POLICY IF EXISTS owner_quotes ON quotes;
 CREATE POLICY owner_quotes ON quotes
   FOR ALL TO authenticated
-  USING (auth.uid() = owner_id)
-  WITH CHECK (auth.uid() = owner_id);
+  USING (
+    auth.uid() = owner_id 
+    AND (
+      auth.jwt() ->> 'email' = 'coprog@gmail.com'
+      OR EXISTS (
+        SELECT 1 FROM workshop_settings 
+        WHERE owner_id = auth.uid() 
+        AND subscription_status = 'active'
+      )
+    )
+  )
+  WITH CHECK (
+    auth.uid() = owner_id 
+    AND (
+      auth.jwt() ->> 'email' = 'coprog@gmail.com'
+      OR EXISTS (
+        SELECT 1 FROM workshop_settings 
+        WHERE owner_id = auth.uid() 
+        AND subscription_status = 'active'
+      )
+    )
+  );
 
+-- 4. Políticas para WhatsApp
 DROP POLICY IF EXISTS owner_whatsapp_messages ON whatsapp_messages;
 CREATE POLICY owner_whatsapp_messages ON whatsapp_messages
   FOR ALL TO authenticated
-  USING (auth.uid() = owner_id)
-  WITH CHECK (auth.uid() = owner_id);
+  USING (
+    auth.uid() = owner_id 
+    AND (
+      auth.jwt() ->> 'email' = 'coprog@gmail.com'
+      OR EXISTS (
+        SELECT 1 FROM workshop_settings 
+        WHERE owner_id = auth.uid() 
+        AND subscription_status = 'active'
+      )
+    )
+  )
+  WITH CHECK (
+    auth.uid() = owner_id 
+    AND (
+      auth.jwt() ->> 'email' = 'coprog@gmail.com'
+      OR EXISTS (
+        SELECT 1 FROM workshop_settings 
+        WHERE owner_id = auth.uid() 
+        AND subscription_status = 'active'
+      )
+    )
+  );
+
+-- Activar automáticamente la cuenta del Superadmin en workshop_settings
+UPDATE workshop_settings
+SET subscription_status = 'active',
+    subscription_plan = 'superadmin',
+    subscription_until = NOW() + INTERVAL '10 years'
+WHERE email = 'coprog@gmail.com' OR owner_id IN (
+  SELECT id FROM auth.users WHERE email = 'coprog@gmail.com'
+);
+
+-- =============================================================
+-- AYUDA / SOLUCIÓN AL ERROR "EMAIL NOT CONFIRMED" EN SUPABASE
+-- =============================================================
+-- Si creaste tu usuario y al iniciar sesión te dice "Email not confirmed":
+-- 
+-- 1. Método Recomendado (Sin código):
+--    En Supabase Dashboard:
+--    - Ve a Authentication -> Providers -> Email
+--    - Desmarca la casilla "Confirm email"
+--    - Haz clic en Save.
+--    (De esta forma, cualquier taller puede registrarse e ingresar de inmediato).
+--
+-- 2. Confirmar manualmente un usuario ya registrado mediante SQL:
+--    Ejecuta la siguiente línea cambiando el correo si es necesario:
+--
+--    UPDATE auth.users
+--    SET email_confirmed_at = NOW(), confirmed_at = NOW()
+--    WHERE email = 'coprog@gmail.com';
+-- =============================================================

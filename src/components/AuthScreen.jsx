@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Cpu, Lock, Mail, Building2, ArrowRight, Database, ShieldCheck, AlertCircle } from 'lucide-react';
+import { Cpu, Lock, Mail, Building2, ArrowRight, Database, ShieldCheck, AlertCircle, RefreshCw, HelpCircle, CheckCircle2 } from 'lucide-react';
 import { AuthService } from '../services/authService';
 
 export default function AuthScreen({
@@ -18,11 +18,33 @@ export default function AuthScreen({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [infoMsg, setInfoMsg] = useState('');
+  const [emailNotConfirmed, setEmailNotConfirmed] = useState(false);
+  const [resendingEmail, setResendingEmail] = useState(false);
+  const [resendFeedback, setResendFeedback] = useState('');
+
+  const handleResendConfirmation = async () => {
+    if (!email.trim()) {
+      setError('Ingresa el correo para reenviar la confirmación.');
+      return;
+    }
+    setResendingEmail(true);
+    setResendFeedback('');
+    try {
+      await AuthService.resendConfirmation(supabaseUrl, supabaseKey, email);
+      setResendFeedback('¡Correo de confirmación reenviado! Revisa tu bandeja de entrada o carpeta Spam.');
+    } catch (err) {
+      setResendFeedback(err.message || 'No se pudo reenviar el correo.');
+    } finally {
+      setResendingEmail(false);
+    }
+  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
     setInfoMsg('');
+    setEmailNotConfirmed(false);
+    setResendFeedback('');
 
     if (!supabaseUrl.trim() || !supabaseKey.trim()) {
       setShowAdvancedDb(true);
@@ -53,8 +75,9 @@ export default function AuthScreen({
           workshopName
         );
         if (res.needsEmailConfirmation) {
+          setEmailNotConfirmed(true);
           setInfoMsg(
-            'Cuenta creada. Revisa tu correo para confirmar el registro en Supabase y luego inicia sesión.'
+            'Cuenta registrada con éxito en Supabase. Requiere confirmación por correo antes del primer acceso.'
           );
           setMode('login');
         } else if (res.session) {
@@ -66,7 +89,13 @@ export default function AuthScreen({
         }
       }
     } catch (err) {
-      setError(err.message || 'No se pudo autenticar.');
+      if (err.code === 'email_not_confirmed' || /email not confirmed/i.test(err.message)) {
+        setEmailNotConfirmed(true);
+        setError('El correo aún no ha sido verificado en Supabase.');
+      } else {
+        setEmailNotConfirmed(false);
+        setError(err.message || 'No se pudo autenticar.');
+      }
     } finally {
       setLoading(false);
     }
@@ -117,17 +146,68 @@ export default function AuthScreen({
             </button>
           </div>
 
-          {error && (
+          {error && !emailNotConfirmed && (
             <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-start gap-2">
               <AlertCircle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
               <span>{error}</span>
             </div>
           )}
 
-          {infoMsg && (
+          {infoMsg && !emailNotConfirmed && (
             <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 flex items-start gap-2">
               <ShieldCheck className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
               <span>{infoMsg}</span>
+            </div>
+          )}
+
+          {emailNotConfirmed && (
+            <div className="p-3.5 rounded-xl bg-amber-50/90 border border-amber-200 text-xs text-amber-900 space-y-2.5">
+              <div className="flex items-start gap-2">
+                <AlertCircle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <p className="font-semibold text-amber-950">
+                    Tu correo requiere confirmación en Supabase
+                  </p>
+                  <p className="text-[11px] text-amber-800 leading-relaxed">
+                    El usuario fue creado en Supabase, pero tiene la confirmación obligatoria activa. Debes confirmar el correo enviado a <strong className="font-semibold text-amber-950">{email || 'tu bandeja'}</strong> antes de iniciar sesión.
+                  </p>
+                </div>
+              </div>
+
+              {/* Botón reenviar correo */}
+              <div className="pt-0.5 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleResendConfirmation}
+                  disabled={resendingEmail}
+                  className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-semibold flex items-center gap-1.5 disabled:opacity-60 transition-colors shadow-xs"
+                >
+                  <RefreshCw className={`h-3 w-3 ${resendingEmail ? 'animate-spin' : ''}`} />
+                  {resendingEmail ? 'Reenviando...' : 'Reenviar correo de confirmación'}
+                </button>
+              </div>
+
+              {resendFeedback && (
+                <p className="text-[11px] font-medium text-emerald-800 bg-emerald-50/90 p-2 rounded-lg border border-emerald-200">
+                  {resendFeedback}
+                </p>
+              )}
+
+              {/* Guía rápida para entrar de inmediato */}
+              <div className="mt-2 pt-2 border-t border-amber-200/80 text-[11px] text-amber-900 space-y-1">
+                <p className="font-semibold flex items-center gap-1 text-amber-950">
+                  <HelpCircle className="h-3.5 w-3.5 text-amber-700" />
+                  ¿Cómo ingresar de inmediato sin esperar el correo?
+                </p>
+                <div className="space-y-1.5 pl-0.5 text-[11px] text-amber-900/90 leading-relaxed">
+                  <p>
+                    <strong>Opción A (Recomendada para producción):</strong> En tu panel de Supabase ve a <em>Authentication → Providers → Email</em>, desmarca <strong>"Confirm email"</strong> y guarda. Así los usuarios entran directamente al registrarse.
+                  </p>
+                  <p>
+                    <strong>Opción B (Confirmar ya este usuario):</strong> En Supabase ve a <em>Authentication → Users</em>, busca <code className="bg-amber-100 px-1 py-0.5 rounded text-amber-950 font-mono text-[10px]">{email || 'tu correo'}</code>, haz clic en (...) y selecciona <strong>"Confirm user"</strong>. Luego haz clic abajo en <em>"Ingresar al CRM del Taller"</em>.
+                  </p>
+                </div>
+              </div>
             </div>
           )}
 

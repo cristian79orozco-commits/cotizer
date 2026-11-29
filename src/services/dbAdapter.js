@@ -314,6 +314,9 @@ export const DbAdapter = {
           marginPercent: wRow.margin_percent != null ? Number(wRow.margin_percent) : undefined,
           weeklyCapacityHours:
             wRow.weekly_capacity_hours != null ? Number(wRow.weekly_capacity_hours) : undefined,
+          subscriptionStatus: wRow.subscription_status || 'pending_approval',
+          subscriptionPlan: wRow.subscription_plan || 'standard',
+          subscriptionUntil: wRow.subscription_until || null,
           ...(wRow.rates_json && typeof wRow.rates_json === 'object' ? wRow.rates_json : {}),
           ...(wRow.config_json && typeof wRow.config_json === 'object' ? wRow.config_json : {}),
         }
