@@ -1247,9 +1247,25 @@ export default function App() {
   const [offlineDemoMode, setOfflineDemoMode] = useState(false);
   const [cloudSyncState, setCloudSyncState] = useState('idle'); // 'idle' | 'syncing' | 'synced' | 'error'
   const cloudReadyRef = useRef(false);
-  const [subscriptionInfo, setSubscriptionInfo] = useState(null);
 
   const isSuperadmin = AuthService.isSuperadmin(authSession?.user?.email);
+
+  const storageScopeId = authSession?.user?.id || (offlineDemoMode ? 'demo' : '');
+  const initialSaved = useMemo(() => DbAdapter.load(storageScopeId), [storageScopeId]);
+
+  // Merge seguro + migración automática de modelos Gemini retirados
+  const [workshop, setWorkshop] = useState(() => {
+    const merged = {
+      ...DEFAULT_WORKSHOP,
+      ...(initialSaved?.workshop || {}),
+    };
+    if (DEPRECATED_GEMINI_MODELS.includes(merged.geminiModel)) {
+      merged.geminiModel = 'gemini-3.8-flash';
+    }
+    return merged;
+  });
+
+  const [subscriptionInfo, setSubscriptionInfo] = useState(null);
 
   useEffect(() => {
     let active = true;
@@ -1280,21 +1296,6 @@ export default function App() {
       active = false;
     };
   }, [authSession?.user?.id, authSession?.access_token, workshop.supabaseUrl, workshop.supabaseAnonKey, isSuperadmin]);
-
-  const storageScopeId = authSession?.user?.id || (offlineDemoMode ? 'demo' : '');
-  const initialSaved = useMemo(() => DbAdapter.load(storageScopeId), [storageScopeId]);
-
-  // Merge seguro + migración automática de modelos Gemini retirados
-  const [workshop, setWorkshop] = useState(() => {
-    const merged = {
-      ...DEFAULT_WORKSHOP,
-      ...(initialSaved?.workshop || {}),
-    };
-    if (DEPRECATED_GEMINI_MODELS.includes(merged.geminiModel)) {
-      merged.geminiModel = 'gemini-3.8-flash';
-    }
-    return merged;
-  });
   const [availableGeminiModels, setAvailableGeminiModels] = useState(DEFAULT_GEMINI_MODELS);
   const [loadingGeminiModels, setLoadingGeminiModels] = useState(false);
   const [clients, setClients] = useState(() =>
